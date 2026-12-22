@@ -18,10 +18,12 @@ pipeline {
         sh 'APP_VERSION=$APP_VERSION GIT_SHA=$(git rev-parse --short HEAD) npm run build'
         sh '''
           mkdir -p ci
-          cat > ci/meta.json <<JSON
-{"version":"${APP_VERSION}","sha":"$(git rev-parse --short HEAD)","branch":"${GIT_BRANCH:-main}","message":"$(git log -1 --pretty=%s | sed 's/"/\\\\"/g')","author":"$(git log -1 --pretty=%an)"}
-JSON
-          echo '{"status":"success"}' > ci/build.json
+          SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "local")
+          BRANCH="${GIT_BRANCH:-main}"
+          MSG=$(git log -1 --pretty=%s 2>/dev/null | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')
+          AUTHOR=$(git log -1 --pretty=%an 2>/dev/null | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')
+          printf '{"version":"%s","sha":"%s","branch":"%s","message":"%s","author":"%s"}\n' "$APP_VERSION" "$SHA" "$BRANCH" "$MSG" "$AUTHOR" > ci/meta.json
+          printf '{"status":"success","version":"%s","sha":"%s"}\n' "$APP_VERSION" "$SHA" > ci/build.json
         '''
       }
     }
@@ -29,11 +31,13 @@ JSON
       steps {
         sh '''
           set +e
+          mkdir -p ci
           npm test > ci/test.log 2>&1
           code=$?
-          passed=$(grep -m1 -oE '^# pass [0-9]+' ci/test.log | grep -oE '[0-9]+$')
-          failed=$(grep -m1 -oE '^# fail [0-9]+' ci/test.log | grep -oE '[0-9]+$')
-          echo "{\\"passed\\":${passed:-0},\\"failed\\":${failed:-0}}" > ci/test.json
+          passed=$(grep -m1 -oE '^# pass [0-9]+' ci/test.log | grep -oE '[0-9]+$' || true)
+          failed=$(grep -m1 -oE '^# fail [0-9]+' ci/test.log | grep -oE '[0-9]+$' || true)
+          skipped=$(grep -m1 -oE '^# skipped [0-9]+' ci/test.log | grep -oE '[0-9]+$' || true)
+          printf '{"passed":%s,"failed":%s,"skipped":%s}\n' "${passed:-0}" "${failed:-0}" "${skipped:-0}" > ci/test.json
           exit $code
         '''
       }

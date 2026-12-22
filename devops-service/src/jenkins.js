@@ -1,10 +1,41 @@
 import { mapJenkinsBuild } from './mappers.js';
 import { persistRun, isFinal } from './persist.js';
 
+export function jenkinsJobPath(job) {
+  return String(job || '')
+    .split('/')
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(s => `job/${encodeURIComponent(s)}`)
+    .join('/');
+}
+
+function normalizeQueueUrl(location, jenkinsUrl) {
+  const root = jenkinsUrl.replace(/\/+$/, '');
+  const loc = String(location || '').trim();
+  if (!loc) return null;
+  let target = loc;
+  try {
+    const l = new URL(loc, root + '/');
+    const r = new URL(root);
+    // Preserve path/query/hash against the configured JENKINS_URL origin (handles Docker internal hostnames)
+    if (l.host !== r.host && l.pathname.startsWith('/queue/')) {
+      target = `${r.origin}${l.pathname}`;
+    } else {
+      target = l.toString();
+    }
+  } catch {
+    return null;
+  }
+  return `${target}${target.endsWith('/') ? '' : '/'}api/json`;
+}
+
 export async function syncJenkins({ store, pipeline, http, jenkinsUrl }) {
   const job = pipeline.external_ref;
   if (!job) return { synced: 0, note: 'pipeline has no Jenkins job name' };
-  const base = `${jenkinsUrl.replace(/\/+$/, '')}/job/${encodeURIComponent(job)}`;
+  const root = String(jenkinsUrl || '').replace(/\/+$/, '');
+  if (!root) return { synced: 0, note: 'JENKINS_URL is not configured' };
+  const base = `${root}/${jenkinsJobPath(job)}`;
   const list = await http.json(`${base}/api/json?tree=builds[number,url,result,building,timestamp,duration]{0,15}`);
   const known = new Map((await store.listRuns(pipeline.id, 50)).map(r => [r.run_number, r]));
   let synced = 0;
@@ -37,19 +68,22 @@ export async function syncJenkins({ store, pipeline, http, jenkinsUrl }) {
 // Jenkins answers 201 with a Location header pointing at a queue item; that item gets a build
 // number once an executor picks it up, which can take a moment, so we poll briefly for it.
 export async function triggerJenkinsBuild({ http, jenkinsUrl, job }) {
-  const root = jenkinsUrl.replace(/\/+$/, '');
+  const root = String(jenkinsUrl || '').replace(/\/+$/, '');
+  if (!root) throw new Error('JENKINS_URL is not configured in devops-service/.env');
+  const jobPath = jenkinsJobPath(job);
+  if (!jobPath) throw new Error('Jenkins job name is empty');
   let crumbHeader = {};
   try {
     const crumb = await http.json(`${root}/crumbIssuer/api/json`);
     if (crumb && crumb.crumbRequestField) crumbHeader = { [crumb.crumbRequestField]: crumb.crumb };
   } catch { /* crumb issuer disabled or unreachable: Jenkins may still accept the request without one */ }
 
-  const res = await http.raw(`${root}/job/${encodeURIComponent(job)}/build`, { method: 'POST', extraHeaders: crumbHeader });
+  const res = await http.raw(`${root}/${jobPath}/build`, { method: 'POST', extraHeaders: crumbHeader });
   if (res.status !== 201 && res.status !== 200) throw new Error(`Jenkins returned HTTP ${res.status} when triggering "${job}"`);
   const location = res.headers.get ? res.headers.get('location') : res.headers.location;
-  if (!location) return { queued: true, buildNumber: null };
+  const queueUrl = normalizeQueueUrl(location, root);
+  if (!queueUrl) return { queued: true, buildNumber: null };
 
-  const queueUrl = `${location}${location.endsWith('/') ? '' : '/'}api/json`;
   for (let i = 0; i < 15; i++) {
     await new Promise(r => setTimeout(r, 1000));
     let q;

@@ -1,0 +1,12 @@
+node_modules
+dist
+.git
+.env
+**/.env
+devops-service/.env
+kafka-service/.env
+ci
+*.log
+*.zip
+supabase/dev
+monitoring/data

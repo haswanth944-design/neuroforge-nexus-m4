@@ -1,5 +1,7 @@
 import {sb} from './supabase.js';
 import {REQUIRE_EMAIL_OTP,OTP_LENGTH} from './config.js';
+import {createMonitoringState,loadMonitoringData,renderMonitoringScreen} from './monitoring.js';
+const MON=createMonitoringState();
 function navFor(k){const a=[['layout-dashboard','Dashboard'],['folder','Projects'],['list-checks','Tasks'],['git-branch','Sprints'],['columns','Kanban'],['bar-chart-3','Analytics']];if(k=='admin'||k=='pm')a.push(['network','Teams']);if(k=='admin')a.push(['users','Users']);a.push(['settings','Settings']);return a}
 const ROLES={
 admin:{db:'admin',n:'Admin',i:'shield-check',c:'#8b5cf6',d:'System management, user administration and permissions.',nav:navFor('admin'),tiles:[['w6','activity','System status','No status reported','Service health will be shown from the live API.']]},
@@ -180,7 +182,7 @@ const opt=(v,l,sel)=>`<option value="${v}" ${sel?'selected':''}>${esc(l)}</optio
 async function guardAny(){const {data:{session}}=await sb.auth.getSession();if(!session){toast('Please sign in first.','er');return null}
  const {data:p}=await sb.from('profiles').select('full_name,email,role,account_status').eq('id',session.user.id).single();
  if(!p||p.account_status!=='active'||!p.role){toast('Your account is not active.','er');return null}p.id=session.user.id;return p}
-function boardShell(){return `<div class="bw" style="--rc:${ROLES[rk()].c}"><div class="bar glass"><a class="ib" href="#dash-${rk()}" aria-label="Back to dashboard">${I('arrow-left')}</a><h2 id="bt">Loading…</h2><div class="tabs"><button class="tab on" data-t="board">Board</button><button class="tab" data-t="sprints">Sprints</button><button class="tab" data-t="analytics">Analytics</button><button class="tab" data-t="kafka">Kafka</button><button class="tab" data-t="cicd">CI/CD</button></div><button class="ib" data-act="theme" aria-label="Toggle theme">${I('sun-moon')}</button></div><div id="bb"></div></div>`}
+function boardShell(){return `<div class="bw" style="--rc:${ROLES[rk()].c}"><div class="bar glass"><a class="ib" href="#dash-${rk()}" aria-label="Back to dashboard">${I('arrow-left')}</a><h2 id="bt">Loading…</h2><div class="tabs"><button class="tab on" data-t="board">Board</button><button class="tab" data-t="sprints">Sprints</button><button class="tab" data-t="analytics">Analytics</button><button class="tab" data-t="kafka">Kafka</button><button class="tab" data-t="cicd">CI/CD</button><button class="tab" data-t="monitoring">Monitoring</button></div><button class="ib" data-act="theme" aria-label="Toggle theme">${I('sun-moon')}</button></div><div id="bb"></div></div>`}
 async function refresh(){const [s,t]=await Promise.all([sb.from('sprints').select('*').eq('project_id',B.p.id).order('start_date'),sb.from('tasks').select('*').eq('project_id',B.p.id).order('created_at')]);B.sprints=s.data||[];B.tasks=t.data||[];draw()}
 async function loadBoard(pid){const [p,tm]=await Promise.all([sb.from('projects').select('*').eq('id',pid).maybeSingle(),sb.rpc('project_team',{pid})]);
  if(!p.data){toast('Project not found or no access.','er');location.hash='dash-'+rk();return}
@@ -193,7 +195,7 @@ function draw(){clearInterval(B.kt);$$('.tab').forEach(b=>b.classList.toggle('on
  bb.ondragover=e=>{const c=e.target.closest('.col');if(c){e.preventDefault();c.classList.add('over')}};
  bb.ondragleave=e=>{const c=e.target.closest('.col');if(c&&!c.contains(e.relatedTarget))c.classList.remove('over')};
  bb.ondrop=e=>{const c=e.target.closest('.col');if(!c)return;e.preventDefault();c.classList.remove('over');move(e.dataTransfer.getData('text/plain'),c.dataset.st)};
- B.tab=='board'?renderBoard():B.tab=='sprints'?renderSprints():B.tab=='kafka'?renderKafka():B.tab=='cicd'?renderCicd():renderAnalytics();ico()}
+ B.tab=='board'?renderBoard():B.tab=='sprints'?renderSprints():B.tab=='kafka'?renderKafka():B.tab=='cicd'?renderCicd():B.tab=='monitoring'?renderMonitoring():renderAnalytics();ico()}
 const vis=()=>B.tasks.filter(t=>(B.sel=='all'||(B.sel=='backlog'?!t.sprint_id:t.sprint_id==B.sel))&&(!B.pr||t.priority==B.pr)&&(!B.asg||(B.asg=='me'?t.assignee_id==cur.me.id:B.asg=='none'?!t.assignee_id:t.assignee_id==B.asg))&&(!B.q||(t.title+' '+t.description).toLowerCase().includes(B.q)));
 const who=id=>{const u=B.team.find(x=>x.user_id==id);return u?(u.full_name||u.email):''};
 function renderBoard(){const bb=$('#bb');
@@ -529,5 +531,32 @@ async function openTeam(t){const mg=cur.me.role=='admin'||t.created_by==cur.me.i
  g('tr').onclick=async e=>{const b=e.target.closest('[data-rm]');if(!b)return;const {error}=await sb.from('team_members').delete().eq('team_id',t.id).eq('user_id',b.dataset.rm);if(error){g('ter').textContent=error.message;return}roster();loadTeams()};
  if(mg){g('tab').onclick=async()=>{g('ter').textContent='';const em=g('tae').value.trim();if(!mailRe.test(em)){g('ter').textContent='Enter a valid email address.';return}const {error}=await sb.rpc('team_add_member',{tid:t.id,member_email:em});if(error){g('ter').textContent=error.message;return}g('tae').value='';roster();loadTeams()};
   let a=false;g('tdl').onclick=async()=>{if(!a){a=true;g('tdl').textContent='Click again to confirm delete';return}const {data,error}=await sb.from('teams').delete().eq('id',t.id).select();if(error||!data.length){g('ter').textContent=error?error.message:'Not allowed.';return}m.close();toast('Team deleted.','ok');loadTeams();loadStats()}}}
+
+function renderMonitoring(){
+ const bb=$('#bb');if(!bb)return;
+ const paint=()=>{
+  bb.innerHTML=renderMonitoringScreen({state:MON,runs:C.runs,deps:C.deps,rels:C.rels,rbs:C.rbs,canManage:CM()});
+  const nav=$('#mnav');if(nav)nav.onclick=e=>{const b=e.target.closest('[data-mt]');if(b){MON.tab=b.dataset.mt;paint()}};
+  const q=$('#mlog-q');if(q)q.oninput=e=>{MON.logQuery=e.target.value;paint()};
+  const lv=$('#mlog-lvl');if(lv)lv.onchange=e=>{MON.logLevel=e.target.value;paint()};
+  const sv=$('#mlog-svc');if(sv)sv.onchange=e=>{MON.logService=e.target.value;paint()};
+  bb.querySelectorAll('[data-ack]').forEach(btn=>btn.onclick=async()=>{
+   btn.disabled=true;
+   const {error}=await sb.from('monitoring_alerts').update({status:'acknowledged',acknowledged_by:cur.me.id}).eq('id',btn.dataset.ack);
+   if(error){toast(error.message,'er');btn.disabled=false;return}
+   toast('Alert acknowledged.','ok');await loadMonitoringData({sb,projectId:B.p&&B.p.id,state:MON});paint();
+  });
+  ico();
+ };
+ paint();
+ loadCicd().catch(()=>{}).then(()=>loadMonitoringData({sb,projectId:B.p&&B.p.id,state:MON})).then(()=>{if(B.tab=='monitoring')paint()});
+ clearInterval(B.kt);
+ B.kt=setInterval(async()=>{
+  if(B.tab!='monitoring'||!$('#mon-root')){clearInterval(B.kt);return}
+  if(document.activeElement&&(document.activeElement.id=='mlog-q'))return;
+  await loadMonitoringData({sb,projectId:B.p&&B.p.id,state:MON});
+  if(B.tab=='monitoring')paint();
+ },10000);
+}
 
 route();
