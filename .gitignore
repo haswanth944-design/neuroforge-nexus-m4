@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.*
+!.env.example
+devops-service/.env
+kafka-service/.env
+*.log
+*.zip
+ci/
+monitoring/data/
